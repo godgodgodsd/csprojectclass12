@@ -46,10 +46,40 @@ class GestureController:
 
         self.discovered_gestures = set()
         self.custom_gesture_detector = CustomGestureDetector()
+        self._open_palm_frames = 0
 
     def _on_gesture_result(self, result, output_image, timestamp_ms):
         self.latest_result = result
         self.ai_busy = False
+
+    @staticmethod
+    def is_open_palm(hand_landmarks, width=1.0, height=1.0):
+        if not hand_landmarks:
+            return False
+
+        def d(i, j):
+            p1 = hand_landmarks[i]
+            p2 = hand_landmarks[j]
+            dx = (p1.x - p2.x) * width
+            dy = (p1.y - p2.y) * height
+            return (dx * dx + dy * dy) ** 0.5
+
+        # Check each of the 4 fingers: Index (8), Middle (12), Ring (16), Pinky (20)
+        # Tip must be clearly farther from wrist (0) and MCP base than PIP joint
+        index_ext = d(8, 0) > d(6, 0) * 1.08 and d(8, 5) > d(6, 5) * 1.15
+        middle_ext = d(12, 0) > d(10, 0) * 1.08 and d(12, 9) > d(10, 9) * 1.15
+        ring_ext = d(16, 0) > d(14, 0) * 1.08 and d(16, 13) > d(14, 13) * 1.15
+        pinky_ext = d(20, 0) > d(18, 0) * 1.08 and d(20, 17) > d(18, 17) * 1.15
+
+        if not (index_ext and middle_ext and ring_ext and pinky_ext):
+            return False
+
+        # Ensure index and thumb are not in a pinch
+        palm_size = max(1e-5, d(0, 9))
+        if d(4, 8) < palm_size * 0.4:
+            return False
+
+        return True
 
     def recognize(self, frame, hand_landmarks=None, width=None, height=None):
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -64,12 +94,12 @@ class GestureController:
         if not self.ai_busy and current_time - self.last_ai_time > self.ai_interval:
             self.ai_busy = True
             self.timestamp += 1
-            timestamp_ms = self.timestamp
-            self.recognizer.recognize_async(mp_image, timestamp_ms)
-            self.last_ai_time = current_time
+            try:
+                self.recognizer.recognize_async(mp_image, self.timestamp)
+                self.last_ai_time = current_time
+            except Exception:
+                self.ai_busy = False
         gesture_data = self.latest_result
-
-        # Verified against official documentation
 
         # Check custom gestures first (e.g., Pinch) so they take priority.
         if hand_landmarks is not None and width is not None and height is not None:
@@ -80,10 +110,23 @@ class GestureController:
                 current_time
             )
             if custom_gesture is not None:
+                self._open_palm_frames = 0
                 self.discovered_gestures.add(custom_gesture)
                 action = self.profile_manager.get_action(custom_gesture)
                 return custom_gesture, custom_confidence, action
+
+            # Instant landmark-based Open_Palm detection (no neural net lag)
+            if self.is_open_palm(hand_landmarks, width, height):
+                self._open_palm_frames = min(10, self._open_palm_frames + 1)
+                if self._open_palm_frames >= 2:
+                    name = "Open_Palm"
+                    self.discovered_gestures.add(name)
+                    action = self.profile_manager.get_action(name)
+                    return name, 0.95, action
+            else:
+                self._open_palm_frames = max(0, self._open_palm_frames - 1)
         else:
+            self._open_palm_frames = 0
             self.custom_gesture_detector.on_no_hand()
 
         if gesture_data is None or not gesture_data.gestures:
@@ -95,18 +138,13 @@ class GestureController:
 
         self.discovered_gestures.add(name)
 
-        if score < self.threshold:
+        min_score = 0.35 if name == "Open_Palm" else self.threshold
+        if score < min_score:
             return name, score, None
 
         action = self.profile_manager.get_action(name)
 
         return name, score, action
-
-    def set_threshold(self, value):
-        self.threshold = float(value)
-
-    def get_discovered_gestures(self):
-        return list(self.discovered_gestures)
 
     def create_custom_gesture(self, hand_landmarks, width, height, name=None):
         gesture_name = self.custom_gesture_detector.create_custom_gesture(
@@ -121,9 +159,6 @@ class GestureController:
 
     def set_gesture_action(self, gesture_name, action):
         self.profile_manager.set_action(gesture_name, action)
-
-    def cycle_gesture_action(self, gesture_name):
-        return self.profile_manager.cycle_action(gesture_name)
 
     def get_gesture_action(self, gesture_name):
         return self.profile_manager.get_action(gesture_name)

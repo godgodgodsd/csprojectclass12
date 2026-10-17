@@ -18,18 +18,21 @@ class StrokeEngine:
         self.smoother = StrokeSmoother()
         self.brush = BrushEngine()
         self.drawing = False
+        self.prev_point = None
 
     def start_stroke(self):
         self.layer_manager.get_active_layer().push_state()
         self.smoother.reset()
         self.drawing = True
+        self.prev_point = None
 
     def end_stroke(self):
         self.drawing = False
+        self.prev_point = None
+        self.smoother.reset()
 
     def update(self, point, pinch_distance=None):
-
-        if not self.drawing:
+        if not self.drawing or point is None:
             return
 
         # Smooth the input to reduce jitter before drawing.
@@ -42,6 +45,8 @@ class StrokeEngine:
         self.brush.draw(
             active_layer.canvas,
             smoothed,
+            self.prev_point,
             velocity
         )
+        self.prev_point = smoothed
         self.layer_manager.dirty = True

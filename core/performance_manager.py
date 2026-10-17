@@ -29,16 +29,6 @@ class PerformanceManager:
         self.worker = threading.Thread(target=self._ai_worker, daemon=True)
         self.worker.start()
 
-        # Warm-up
-        self._warmup_models()
-
-    def _warmup_models(self):
-        dummy = cv2.imread("dummy.jpg") if False else None
-        try:
-            self.gesture_controller.recognize(dummy)
-        except:
-            pass
-
     def _ai_worker(self):
         while self.running:
             try:
@@ -86,10 +76,13 @@ class PerformanceManager:
                 pass
 
         # Get the most recent AI result if available.
-        while not self.result_queue.empty():
-            gesture_data, hands = self.result_queue.get()
-            self.last_gesture_result = gesture_data
-            self.last_hands = hands
+        while True:
+            try:
+                gesture_data, hands = self.result_queue.get_nowait()
+                self.last_gesture_result = gesture_data
+                self.last_hands = hands
+            except queue.Empty:
+                break
 
         return self.last_gesture_result, self.last_hands
 

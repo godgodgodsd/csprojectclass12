@@ -7,6 +7,7 @@ Supports:
 - Layer visibility
 """
 
+import cv2
 import numpy as np
 
 
@@ -18,9 +19,10 @@ class Layer:
         self.undo_stack = []
         self.redo_stack = []
 
-
-    def push_state(self):
+    def push_state(self, max_undo=30):
         self.undo_stack.append(self.canvas.copy())
+        if len(self.undo_stack) > max_undo:
+            self.undo_stack.pop(0)
         self.redo_stack.clear()
 
     def undo(self):
@@ -55,7 +57,6 @@ class LayerManager:
         return self.layers[self.active_index]
 
     def composite(self):
-
         if not self.dirty:
             return self.render_cache
 
@@ -78,11 +79,11 @@ class LayerManager:
             self.render_cache[mask] = layer.canvas[:, :, :3][mask]
             self.alpha_cache[mask] = alpha[mask]
             if np.any(mask):
-                ys, xs = np.where(mask)
-                lx_min = int(xs.min())
-                lx_max = int(xs.max()) + 1
-                ly_min = int(ys.min())
-                ly_max = int(ys.max()) + 1
+                bx, by, bw, bh = cv2.boundingRect(alpha)
+                lx_min = bx
+                ly_min = by
+                lx_max = bx + bw
+                ly_max = by + bh
 
                 x_min = lx_min if x_min is None else min(x_min, lx_min)
                 y_min = ly_min if y_min is None else min(y_min, ly_min)
@@ -99,7 +100,9 @@ class LayerManager:
 
     def clear(self):
         for layer in self.layers:
+            layer.push_state()
             layer.canvas.fill(0)
+        self.render_cache.fill(0)
         self.alpha_cache.fill(0)
         self.content_bbox = None
         self.dirty = True

@@ -39,18 +39,6 @@ class AppLogger:
                 console_handler.setFormatter(formatter)
                 self.logger.addHandler(console_handler)
 
-    def info(self, msg):
-        self.logger.info(msg)
-
-    def warning(self, msg):
-        self.logger.warning(msg)
-
-    def error(self, msg):
-        self.logger.error(msg)
-
-    def exception(self, msg):
-        self.logger.exception(msg)
-
     def get_logger(self):
         return self.logger
 

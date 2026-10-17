@@ -47,7 +47,18 @@ class SessionManager:
             img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
             if img is None:
                 continue
+
+            if len(img.shape) == 2:
+                img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGRA)
+            elif len(img.shape) == 3 and img.shape[2] == 3:
+                img = cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
+
+            if img.shape[0] != layer_manager.height or img.shape[1] != layer_manager.width:
+                img = cv2.resize(img, (layer_manager.width, layer_manager.height), interpolation=cv2.INTER_NEAREST)
+
             layer_manager.layers[i].canvas = img
+            layer_manager.layers[i].undo_stack.clear()
+            layer_manager.layers[i].redo_stack.clear()
 
         # Drop extra layers not in session.
         if len(layer_manager.layers) > len(paths):
@@ -56,5 +67,8 @@ class SessionManager:
         layer_manager.active_index = min(
             data.get("active_index", 0), len(layer_manager.layers) - 1
         )
+        layer_manager.render_cache.fill(0)
+        layer_manager.alpha_cache.fill(0)
+        layer_manager.content_bbox = None
         layer_manager.dirty = True
         return True

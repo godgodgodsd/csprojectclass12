@@ -46,8 +46,10 @@ class Toolbar:
     def draw(self, frame):
         if self._cache_dirty:
             self._redraw_base_cache()
-        frame[0:self.height, 0:self.width] = self._base_cache
-        
+        h_draw = min(self.height, frame.shape[0])
+        w_draw = min(self.width, frame.shape[1])
+        frame[0:h_draw, 0:w_draw] = self._base_cache[0:h_draw, 0:w_draw]
+
         # Draw dropdown menu if visible
         if self.dropdown_mode == "export":
             self._draw_dropdown(frame, "export")
@@ -79,31 +81,27 @@ class Toolbar:
         self._cache_dirty = False
 
     def detect_click(self, x, y):
+        prev_dropdown = self.dropdown_mode
+
         # Check dropdown menu first
-        if self.dropdown_mode:
-            dropdown_result = self._detect_dropdown_click(x, y, self.dropdown_mode)
+        if prev_dropdown:
+            dropdown_result = self._detect_dropdown_click(x, y, prev_dropdown)
             if dropdown_result:
                 self.dropdown_mode = None
                 return dropdown_result
-            # If clicked elsewhere, close dropdown
             self.dropdown_mode = None
-        
-        # Only consider clicks within the toolbar vertical bounds
-        if y < 0 or y > self.height:
-            return None
 
-        # Buttons are drawn from y=10..50; ensure click is within button vertical range
+        # Only consider clicks within the toolbar vertical bounds (y=10..50)
         if y < 10 or y > 50:
             return None
 
         for btn in self.buttons:
-            if btn["x"] < x < btn["x"] + btn["w"]:
-                # If Export button clicked, toggle dropdown
+            if btn["x"] <= x <= btn["x"] + btn["w"]:
                 if btn.get("id") == "export_btn":
-                    self.dropdown_mode = "export"
+                    self.dropdown_mode = None if prev_dropdown == "export" else "export"
                     return None
                 if btn.get("id") == "color_btn":
-                    self.dropdown_mode = "color"
+                    self.dropdown_mode = None if prev_dropdown == "color" else "color"
                     return None
                 return btn["label"]
 

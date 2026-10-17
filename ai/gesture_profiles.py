@@ -56,17 +56,6 @@ class GestureProfileManager:
     def get_all(self):
         return self.gesture_map
 
-    def cycle_action(self, gesture_name):
-        valid_actions = self.get_valid_actions()
-        current = self.gesture_map.get(gesture_name)
-        if current not in valid_actions:
-            current = None
-        idx = valid_actions.index(current)
-        new_action = valid_actions[(idx + 1) % len(valid_actions)]
-        self.gesture_map[gesture_name] = new_action
-        self.save()
-        return new_action
-
     def get_valid_actions(self):
         return self.valid_actions[:-1] + self.custom_actions + [None]
 

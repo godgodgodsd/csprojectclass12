@@ -265,7 +265,12 @@ class CustomGestureDetector:
         best_name = None
         best_distance = None
         for gesture in self.custom_gestures:
-            target_mask = int(gesture.get("mask", -1))
+            try:
+                target_mask = int(gesture.get("mask", -1))
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= target_mask <= 31):
+                continue
             distance = (target_mask ^ observed_mask).bit_count()
             if distance > self.mask_match_tolerance_bits:
                 continue
@@ -324,11 +329,3 @@ class CustomGestureDetector:
         while f"{cleaned}_{suffix}" in existing:
             suffix += 1
         return f"{cleaned}_{suffix}"
-
-    def set_pinch_threshold(self, threshold):
-        """Adjust the pinch detection threshold"""
-        self.pinch_threshold = max(8.0, float(threshold))
-
-    def set_pinch_cooldown(self, cooldown):
-        """Adjust the cooldown between pinch detections"""
-        self.pinch_cooldown = max(0.0, float(cooldown))

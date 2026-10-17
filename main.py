@@ -24,16 +24,20 @@ def main(show_gesture_ui=False):
     cap.set(cv2.CAP_PROP_FPS, 120)
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
 
-    # Get camera resolution
-    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    # Read initial frame to get verified camera resolution
+    ret, first_frame = cap.read()
+    if not ret or first_frame is None:
+        logger.error("Failed to read initial frame from camera")
+        print("Camera feed unavailable")
+        cap.release()
+        return
+
+    height, width = first_frame.shape[:2]
 
     app = AppController(width, height)
 
-
-    cv2.namedWindow("AI Paint",cv2.WINDOW_NORMAL)
+    cv2.namedWindow("AI Paint", cv2.WINDOW_NORMAL)
     cv2.setMouseCallback("AI Paint", app.handle_mouse)
-    # Ensure window matches camera resolution so mouse coords map correctly
     cv2.resizeWindow("AI Paint", width, height)
     if show_gesture_ui:
         cv2.namedWindow("Gesture UI", cv2.WINDOW_NORMAL)

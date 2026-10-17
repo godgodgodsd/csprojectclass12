@@ -23,9 +23,15 @@ class ExportManager:
         """Export canvas as JPEG"""
         filename = self._generate_filename("jpg")
         filepath = os.path.join(self.export_dir, filename)
-        
-        # Convert BGRA to BGR for JPEG
-        bgr_canvas = cv2.cvtColor(canvas, cv2.COLOR_BGRA2BGR)
+
+        if len(canvas.shape) == 3 and canvas.shape[2] == 4:
+            alpha = canvas[:, :, 3:4].astype(float) / 255.0
+            bgr = canvas[:, :, :3].astype(float)
+            white = 255.0
+            bgr_canvas = (bgr * alpha + white * (1.0 - alpha)).astype("uint8")
+        else:
+            bgr_canvas = canvas
+
         cv2.imwrite(filepath, bgr_canvas)
         return filepath
 
@@ -33,7 +39,7 @@ class ExportManager:
         """Export canvas as PNG"""
         filename = self._generate_filename("png")
         filepath = os.path.join(self.export_dir, filename)
-        
+
         cv2.imwrite(filepath, canvas)
         return filepath
 
@@ -43,15 +49,19 @@ class ExportManager:
             from PIL import Image
         except ImportError:
             raise ImportError("PIL/Pillow is required for PDF export. Install it with: pip install pillow")
-        
+
         filename = self._generate_filename("pdf")
         filepath = os.path.join(self.export_dir, filename)
-        
-        # Convert BGRA to RGB for PIL
-        bgr_canvas = cv2.cvtColor(canvas, cv2.COLOR_BGRA2BGR)
+
+        if len(canvas.shape) == 3 and canvas.shape[2] == 4:
+            alpha = canvas[:, :, 3:4].astype(float) / 255.0
+            bgr = canvas[:, :, :3].astype(float)
+            white = 255.0
+            bgr_canvas = (bgr * alpha + white * (1.0 - alpha)).astype("uint8")
+        else:
+            bgr_canvas = canvas
+
         rgb_canvas = cv2.cvtColor(bgr_canvas, cv2.COLOR_BGR2RGB)
-        
-        # Convert numpy array to PIL Image
         pil_image = Image.fromarray(rgb_canvas)
         pil_image.save(filepath, "PDF")
         return filepath

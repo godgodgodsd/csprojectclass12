@@ -70,13 +70,17 @@ class AppController:
             self.hand_tracker,
             ai_width=256,
             ai_height=192,
-            skip_rate=2
+            skip_rate=1
         )
         # Finger click (pinch) state
         self.finger_clicking = False
         self.finger_click_threshold = 60    # threshold to register pinch in pixels
         self.last_pinch_button = None       # track which button is being held
         self.last_size_adjust_time = 0      # throttle size adjustments
+        self.clear_hold_duration = 1.0      # 1-second hold window before clearing
+        self.open_palm_hold_start = None    # timestamp when open palm hold began
+        self.open_palm_cleared = False      # whether clear has executed for current hold
+        self.open_palm_last_seen = 0        # timestamp when open palm was last observed
         
         # Brush cycling
         self.base_brush_types = ["round", "square", "spray"]
@@ -126,50 +130,77 @@ class AppController:
                 self.height
             )
 
-            cv2.circle(frame, index_point, 6, (0, 255, 0), -1)
         else:
             self.latest_hand_landmarks = None
+            if self.stroke_engine.drawing:
+                self.stroke_engine.end_stroke()
+            if self.open_palm_hold_start is not None and (now - self.open_palm_last_seen > 0.25):
+                self.open_palm_hold_start = None
+            if self.open_palm_cleared and (now - self.open_palm_last_seen > 0.35):
+                self.open_palm_cleared = False
 
         self.current_gesture_name = gesture_name
         self.current_gesture_confidence = confidence
 
         # === Gesture Action Handling ===
-        # Map the recognized gesture to drawing actions.
+        if action == "CLEAR":
+            if self.stroke_engine.drawing:
+                self.stroke_engine.end_stroke()
+            self.open_palm_last_seen = now
+            if not self.open_palm_cleared:
+                if self.open_palm_hold_start is None:
+                    self.open_palm_hold_start = now
+                elif now - self.open_palm_hold_start >= self.clear_hold_duration:
+                    self.layer_manager.clear()
+                    self._set_info_message("Canvas cleared")
+                    self.logger.info("Action: CLEAR executed after 1s open palm hold")
+                    self.open_palm_cleared = True
+                    self.open_palm_hold_start = None
+        else:
+            if action in ("DRAW", "ERASE", "UNDO", "REDO"):
+                # Intentional switch to active tool -> cancel clear immediately
+                self.open_palm_hold_start = None
+                self.open_palm_cleared = False
+            elif self.open_palm_hold_start is not None:
+                # Brief transient gap or tracking jitter -> allow 0.25s grace period
+                if now - self.open_palm_last_seen > 0.25:
+                    self.open_palm_hold_start = None
+            elif self.open_palm_cleared and (now - self.open_palm_last_seen > 0.35):
+                self.open_palm_cleared = False
+
         if action == "DRAW":
+            if self.stroke_engine.brush.brush_type == "eraser":
+                if self.stroke_engine.drawing:
+                    self.stroke_engine.end_stroke()
+                self.stroke_engine.brush.set_brush(self.brush_types[self.current_brush_index])
             if not self.stroke_engine.drawing:
                 self.stroke_engine.start_stroke()
                 self.logger.info("Action: DRAW start")
 
         elif action == "STOP":
-            self.stroke_engine.end_stroke()
-            self.logger.info("Action: STOP")
-
-        elif action == "CLEAR":
-            current_brush = self.stroke_engine.brush.brush_type
-            current_size = self.stroke_engine.brush.base_size
-            self.layer_manager = LayerManager(self.width, self.height)
-            self.stroke_engine = StrokeEngine(self.layer_manager)
-            if current_brush in self.brush_types or current_brush == "eraser":
-                self.stroke_engine.brush.set_brush(current_brush)
-            else:
-                self.current_brush_index = 0
-                self.stroke_engine.brush.set_brush(self.brush_types[self.current_brush_index])
-            self.stroke_engine.brush.set_size(current_size)
-            self.logger.info("Action: CLEAR")
+            if self.stroke_engine.drawing:
+                self.stroke_engine.end_stroke()
+                self.logger.info("Action: STOP")
 
         elif action == "ERASE":
-            # Switch to eraser brush; start stroke if not already erasing
-            self.stroke_engine.brush.set_brush("eraser")
+            if self.stroke_engine.brush.brush_type != "eraser":
+                if self.stroke_engine.drawing:
+                    self.stroke_engine.end_stroke()
+                self.stroke_engine.brush.set_brush("eraser")
             if not self.stroke_engine.drawing:
                 self.stroke_engine.start_stroke()
-            self.logger.info("Action: ERASE")
+                self.logger.info("Action: ERASE start")
 
         elif action == "UNDO":
+            if self.stroke_engine.drawing:
+                self.stroke_engine.end_stroke()
             self.layer_manager.get_active_layer().undo()
             self.layer_manager.dirty = True
             self.logger.info("Action: UNDO")
 
         elif action == "REDO":
+            if self.stroke_engine.drawing:
+                self.stroke_engine.end_stroke()
             self.layer_manager.get_active_layer().redo()
             self.layer_manager.dirty = True
             self.logger.info("Action: REDO")
@@ -194,26 +225,35 @@ class AppController:
         # === Drawing Update ===
         # Use the index finger point to update the active stroke.
         if index_point:
-            self.stroke_engine.update(index_point, pinch_distance)
+            if index_point[1] > self.toolbar.height:
+                self.stroke_engine.update(index_point, pinch_distance)
+            elif self.stroke_engine.drawing:
+                self.stroke_engine.end_stroke()
 
         # === Composite Layers ===
         # Merge layers into a single canvas for display.
         canvas = self.layer_manager.composite()
 
         # === Overlay Canvas on Frame (blend only painted region) ===
-        # Blend only pixels that were drawn to avoid dimming the whole frame.
         if self.layer_manager.content_bbox is not None:
             x1, y1, x2, y2 = self.layer_manager.content_bbox
-            roi_frame = frame[y1:y2, x1:x2]
-            roi_canvas = canvas[y1:y2, x1:x2]
-            roi_alpha = self.layer_manager.alpha_cache[y1:y2, x1:x2]
-            mask = roi_alpha > 0
-            if np.any(mask):
-                blended = (
-                    (roi_frame[mask].astype(np.float32) * 0.4) +
-                    (roi_canvas[mask].astype(np.float32) * 0.6)
-                ).astype(np.uint8)
-                roi_frame[mask] = blended
+            h, w = frame.shape[:2]
+            x1 = max(0, x1)
+            y1 = max(0, y1)
+            x2 = min(w, x2)
+            y2 = min(h, y2)
+            if x2 > x1 and y2 > y1:
+                roi_frame = frame[y1:y2, x1:x2]
+                roi_canvas = canvas[y1:y2, x1:x2]
+                roi_alpha = self.layer_manager.alpha_cache[y1:y2, x1:x2]
+                mask = roi_alpha > 0
+                if np.any(mask):
+                    alpha = (roi_alpha[mask, None].astype(np.float32) / 255.0) * 0.85
+                    blended = (
+                        roi_frame[mask].astype(np.float32) * (1.0 - alpha) +
+                        roi_canvas[mask].astype(np.float32) * alpha
+                    ).astype(np.uint8)
+                    roi_frame[mask] = blended
 
         # === Draw Toolbar ===
         # Render the UI overlay.
@@ -291,6 +331,32 @@ class AppController:
         cv2.putText(frame, f"FPS: {fps}", (20, 90),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
 
+        # === Clear Screen Hold Progress Overlay ===
+        if self.open_palm_hold_start is not None and not self.open_palm_cleared:
+            elapsed = now - self.open_palm_hold_start
+            progress = min(1.0, elapsed / self.clear_hold_duration)
+            remaining = max(0.0, self.clear_hold_duration - elapsed)
+            bar_w = 260
+            bar_h = 14
+            bx = (self.width - bar_w) // 2
+            by = 75
+            cv2.rectangle(frame, (bx - 6, by - 22), (bx + bar_w + 6, by + bar_h + 6), (30, 30, 30), -1)
+            cv2.rectangle(frame, (bx - 6, by - 22), (bx + bar_w + 6, by + bar_h + 6), (120, 120, 120), 1)
+            cv2.putText(
+                frame,
+                f"Hold Open Palm to Clear: {remaining:.1f}s",
+                (bx, by - 7),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.46,
+                (0, 220, 255),
+                1,
+                cv2.LINE_AA
+            )
+            cv2.rectangle(frame, (bx, by), (bx + bar_w, by + bar_h), (60, 60, 60), -1)
+            fill_w = int(bar_w * progress)
+            if fill_w > 0:
+                cv2.rectangle(frame, (bx, by), (bx + fill_w, by + bar_h), (0, 165, 255), -1)
+
 
 
         # === AI Gesture Recognition ===
@@ -327,25 +393,32 @@ class AppController:
             if self.is_recording_action:
                 self.recorded_action_clicks.append(button)
                 self.logger.info("Recorded toolbar click: %s", button)
-        # Centralized button action handler used by pinch and mouse clicks.
         if button.startswith("Brush:"):
-            # Cycle to next brush type
-            self.current_brush_index = (self.current_brush_index + 1) % len(self.brush_types)
-            new_brush = self.brush_types[self.current_brush_index]
+            if self.stroke_engine.brush.brush_type == "eraser":
+                new_brush = self.brush_types[self.current_brush_index]
+            else:
+                self.current_brush_index = (self.current_brush_index + 1) % len(self.brush_types)
+                new_brush = self.brush_types[self.current_brush_index]
             self.stroke_engine.brush.set_brush(new_brush)
             self.toolbar.update_brush_label(self._format_brush_label(new_brush))
             self.logger.info("Brush changed: %s", new_brush)
 
         elif button == "Eraser":
+            if self.stroke_engine.drawing:
+                self.stroke_engine.end_stroke()
             self.stroke_engine.brush.set_brush("eraser")
             self.logger.info("Brush changed: eraser")
 
         elif button == "Undo":
+            if self.stroke_engine.drawing:
+                self.stroke_engine.end_stroke()
             self.layer_manager.get_active_layer().undo()
             self.layer_manager.dirty = True
             self.logger.info("Toolbar: UNDO")
 
         elif button == "Redo":
+            if self.stroke_engine.drawing:
+                self.stroke_engine.end_stroke()
             self.layer_manager.get_active_layer().redo()
             self.layer_manager.dirty = True
             self.logger.info("Toolbar: REDO")
@@ -450,19 +523,6 @@ class AppController:
         self._set_info_message("Logs cleared")
         self.logger.info("Logs cleared")
 
-    def cycle_current_gesture_mapping(self):
-        if not self.current_gesture_name:
-            self._set_info_message("No active gesture to map")
-            return
-
-        self.cycle_gesture_mapping(self.current_gesture_name)
-
-    def cycle_gesture_mapping(self, gesture_name):
-        new_action = self.gesture_controller.cycle_gesture_action(gesture_name)
-        action_label = "None" if new_action is None else new_action
-        self._set_info_message(f"{gesture_name} -> {action_label}")
-        self.logger.info("Gesture mapping cycled: %s -> %s", gesture_name, action_label)
-
     def _set_info_message(self, message, duration=2.5):
         self.info_message = message
         self.info_message_until = time.time() + duration
@@ -507,8 +567,6 @@ class AppController:
                 self.delete_custom_gesture(self.current_gesture_name)
         elif action == "delete_custom_gesture" and value:
             self.delete_custom_gesture(value)
-        elif action == "create_action_from_last_click":
-            self.create_action_from_last_click()
         elif action == "toggle_action_recording":
             self.toggle_action_recording()
         elif action == "save_recorded_action":
@@ -522,19 +580,6 @@ class AppController:
             label = "None" if action_name is None else action_name
             self._set_info_message(f"{gesture_name} -> {label}")
             self.logger.info("Gesture mapping set: %s -> %s", gesture_name, label)
-
-    def create_action_from_last_click(self, name=None):
-        if not self.last_toolbar_button_click:
-            self._set_info_message("No toolbar click captured yet")
-            self.logger.warning("Create action failed: no toolbar click captured")
-            return
-
-        action_name = name or self._generate_custom_action_name()
-        self.custom_actions[action_name] = [self.last_toolbar_button_click]
-        self._save_custom_actions()
-        self.gesture_controller.profile_manager.set_custom_actions(list(self.custom_actions.keys()))
-        self._set_info_message(f"Created {action_name} -> {self.last_toolbar_button_click}")
-        self.logger.info("Custom action created: %s -> %s", action_name, self.last_toolbar_button_click)
 
     def toggle_action_recording(self):
         self.is_recording_action = not self.is_recording_action
